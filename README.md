@@ -1,6 +1,6 @@
 # ShotTrack
 
-A single-file Mounjaro (tirzepatide) and Retatrutide dose & weight tracker. Each drug has its own dose levels (Mounjaro 2.5–15 mg, Retatrutide 2–12 mg), its own half-life in the model (5 d vs 6 d), and its own chart colors. MOTS-C peptide doses (2–10 mg) are logged in a separate card and drawn on the medication chart as dotted single-color dose markers (a `Peptide` column is appended to the CSV; plain Shotsy files still import fine). No build step, no backend — just open `index.html`.
+A single-file Tirzepatide (Mounjaro) and Retatrutide dose & weight tracker. The medication chart draws one independent curve per peptide, so concurrent Tirzepatide + Retatrutide use reads correctly instead of as one summed line. Each drug has its own dose levels (Mounjaro 2.5–15 mg, Retatrutide 2–12 mg), its own half-life in the model (5 d vs 6 d), and its own chart colors. MOTS-C peptide doses (2–10 mg) are logged in a separate card and drawn on the medication chart as dotted single-color dose markers (a `Peptide` column is appended to the CSV; plain Shotsy files still import fine). No build step, no backend — just open `index.html`.
 
 **Live app:** enable GitHub Pages for this repo (see below) and open `https://koyuncuem.github.io/ShotTracker/`
 

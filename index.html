@@ -216,7 +216,7 @@
     <div class="logo">💉</div>
     <div>
       <h1>ShotTrack</h1>
-      <div class="sub">Mounjaro · Retatrutide · MOTS-C — dose &amp; weight tracker</div>
+      <div class="sub">Tirzepatide · Retatrutide · MOTS-C — dose &amp; weight tracker</div>
     </div>
     <div class="header-actions">
       <button class="btn subtle" id="unitToggle" title="Switch weight unit">kg</button>
@@ -242,7 +242,7 @@
     <div class="card-head">
       <div>
         <h2>Medication in your system</h2>
-        <p class="card-sub">Estimated active medication — Mounjaro ~5-day, Retatrutide ~6-day half-life</p>
+        <p class="card-sub">One curve per peptide — Tirzepatide ~5-day, Retatrutide ~6-day half-life</p>
       </div>
       <div class="spacer"></div>
       <div role="group" aria-label="Medication chart range" style="display:flex;gap:4px">
@@ -290,7 +290,7 @@
           <div>
             <label for="doseDrug">Medication</label>
             <select id="doseDrug">
-              <option>Mounjaro</option><option>Retatrutide</option>
+              <option value="Mounjaro">Tirzepatide</option><option>Retatrutide</option>
             </select>
           </div>
           <div>
@@ -463,6 +463,8 @@ const DRUGS = {
   Retatrutide: { halfLife: 6, doses: [2, 4, 6, 8, 10, 12] },          // retatrutide ~6-day half-life
 };
 const drugOf = d => (d && d.drug) || 'Mounjaro';
+const DRUG_LABEL = { Mounjaro: 'Tirzepatide', Retatrutide: 'Retatrutide' };
+const DRUG_SHORT = { Mounjaro: 'Tirz', Retatrutide: 'Reta' };
 const keFor = drug => Math.LN2 / (DRUGS[drug] || DRUGS.Mounjaro).halfLife;  // elimination rate /day
 const KA = 2.0;                          // absorption rate /day (peak ≈ 1.4 d post-injection)
 const DAY = 86400000;
@@ -486,7 +488,7 @@ const doseKeyCmp = (a, b) => {
 };
 function doseLabel(key) {
   const [drug, mg] = key.split('|');
-  return (drug === 'Retatrutide' ? 'Reta ' : '') + mg + ' mg';
+  return (DRUG_SHORT[drug] || drug) + ' ' + mg + ' mg';
 }
 function doseColorMap() {
   const dark = document.documentElement.dataset.theme === 'dark';
@@ -539,6 +541,11 @@ function medLevelAt(ts) {
   for (const d of state.doses) sum += amountFromDose(d.mg, (ts - doseTs(d)) / DAY, drugOf(d));
   return sum;
 }
+function medLevelFor(drug, ts) {
+  let sum = 0;
+  for (const d of state.doses) if (drugOf(d) === drug) sum += amountFromDose(d.mg, (ts - doseTs(d)) / DAY, drug);
+  return sum;
+}
 
 /* ======================= stat tiles ======================= */
 function renderTiles() {
@@ -573,12 +580,19 @@ function renderTiles() {
   // est. medication now
   tile('Est. medication now', v => {
     if (!ds.length) { v.textContent = '—'; return; }
-    v.textContent = roundN(medLevelAt(now), 2);
-    const u = el('span','unit'); u.textContent = ' mg'; v.append(u);
+    const levels = [...new Set(ds.map(drugOf))]
+      .map(drug => ({drug, v: medLevelFor(drug, now)}))
+      .filter(l => l.v > 0.05)
+      .sort((a,b) => b.v - a.v);
+    if (!levels.length) { v.textContent = '0'; const u = el('span','unit'); u.textContent = ' mg'; v.append(u); return; }
+    v.textContent = roundN(levels[0].v, 1);
+    const u = el('span','unit');
+    u.textContent = ' mg ' + DRUG_SHORT[levels[0].drug] + levels.slice(1).map(l => '  ·  ' + roundN(l.v, 1) + ' mg ' + DRUG_SHORT[l.drug]).join('');
+    v.append(u);
   }, d => {
     if (!ds.length) { d.textContent = 'log a dose to see this'; return; }
-    const hasReta = ds.some(x => drugOf(x) === 'Retatrutide'), hasMJ = ds.some(x => drugOf(x) !== 'Retatrutide');
-    d.textContent = hasReta && hasMJ ? 'half-life model · MJ 5d / Reta 6d'
+    const hasReta = ds.some(x => drugOf(x) === 'Retatrutide'), hasTz = ds.some(x => drugOf(x) !== 'Retatrutide');
+    d.textContent = hasReta && hasTz ? 'separate curves · Tirz 5d / Reta 6d half-life'
       : hasReta ? '~6-day half-life model' : '~5-day half-life model';
   });
 
@@ -591,13 +605,13 @@ function renderTiles() {
   }, d => {
     if (!ds.length) { d.textContent = 'no doses yet'; return; }
     const last = ds[ds.length-1];
-    d.textContent = drugOf(last) + ' · ' + fmtDY(doseTs(last));
+    d.textContent = (DRUG_LABEL[drugOf(last)] || drugOf(last)) + ' · ' + fmtDY(doseTs(last));
   });
 
   // days since last shot (no fixed schedule — gaps vary with dose)
   tile('Since last shot', v => {
     if (!ds.length) { v.textContent = '—'; return; }
-    const days = Math.floor((now - doseTs(ds[ds.length-1])) / DAY);
+    const days = Math.max(0, Math.floor((now - doseTs(ds[ds.length-1])) / DAY));
     v.textContent = days;
     const u = el('span','unit'); u.textContent = days === 1 ? ' day' : ' days'; v.append(u);
   }, d => {
@@ -681,9 +695,11 @@ function renderMedChart() {
   times.push(t1, now);
   for (const d of ds) { const ts = doseTs(d); if (ts > t0 && ts < t1) times.push(ts - 1, ts); }
   times.sort((a,b)=>a-b);
-  const pts = times.filter(t => t >= t0 && t <= t1).map(t => [t, medLevelAt(t)]);
+  const grid = times.filter(t => t >= t0 && t <= t1);
+  const drugsPresent = [...new Set(ds.map(drugOf))].sort();   // each drug gets its own curve
+  const curves = drugsPresent.map(drug => ({drug, pts: grid.map(t => [t, medLevelFor(drug, t)])}));
   const pepInRange = peps.filter(p => doseTs(p) >= t0 && doseTs(p) <= t1);
-  const yMax = Math.max(...pts.map(p => p[1]), ...pepInRange.map(p => p.mg), 1) * 1.12;
+  const yMax = Math.max(...curves.flatMap(c => c.pts.map(p => p[1])), ...pepInRange.map(p => p.mg), 1) * 1.12;
   const ys = v => PAD.t + (1 - v / yMax) * (CHART_H - PAD.t - PAD.b);
 
   const svg = svgEl('svg', {viewBox: `0 0 ${W} ${CHART_H}`, width: W, height: CHART_H, role: 'img',
@@ -692,40 +708,42 @@ function renderMedChart() {
 
   const cmap = doseColorMap();
   const fallback = getComputedStyle(document.documentElement).getPropertyValue('--text-muted').trim();
-  const activeAt = t => { let b = null; for (const d of ds) { const dt = doseTs(d); if (dt <= t && (!b || dt > doseTs(b))) b = d; } return b; };
+  const activeAtFor = (drug, t) => { let b = null; for (const d of ds) { if (drugOf(d) !== drug) continue; const dt = doseTs(d); if (dt <= t && (!b || dt > doseTs(b))) b = d; } return b; };
 
-  // group samples into segments by (active dose, past/future)
-  const segs = [];
-  let cur = null;
-  for (const p of pts) {
-    const d = activeAt(p[0]);
-    const key = (d ? d.id : 'pre') + '|' + (p[0] > now ? 'f' : 'p');
-    if (!cur || cur.key !== key) {
-      const seg = {key, dose: d, future: p[0] > now, pts: []};
-      if (cur && cur.pts.length) seg.pts.push(cur.pts[cur.pts.length - 1]);   // share boundary point
-      segs.push(seg); cur = seg;
-    }
-    cur.pts.push(p);
-  }
   const path = arr => arr.map((p,i) => (i ? 'L' : 'M') + xs(p[0]).toFixed(1) + ' ' + ys(p[1]).toFixed(1)).join(' ');
   const usedMg = new Set();
-  for (const s of segs) {
-    if (s.pts.length < 2) continue;
-    const color = s.dose ? cmap.get(doseKey(s.dose)) : fallback;
-    if (s.dose) usedMg.add(doseKey(s.dose));
-    if (!s.future) {
-      const a = path(s.pts) + ` L ${xs(s.pts[s.pts.length-1][0]).toFixed(1)} ${ys(0)} L ${xs(s.pts[0][0]).toFixed(1)} ${ys(0)} Z`;
-      svg.append(svgEl('path', {d: a, fill: color, opacity: 0.09}));
-      svg.append(svgEl('path', {d: path(s.pts), fill: 'none', stroke: color, 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round'}));
-    } else {
-      svg.append(svgEl('path', {d: path(s.pts), fill: 'none', stroke: color, 'stroke-width': 2, 'stroke-dasharray': '5 5', 'stroke-linecap': 'round', opacity: 0.8}));
+  // each drug's curve, segmented by its own active dose (color) and past/future
+  for (const c of curves) {
+    const segs = [];
+    let cur = null;
+    for (const p of c.pts) {
+      const d = activeAtFor(c.drug, p[0]);
+      const key = (d ? d.id : 'pre') + '|' + (p[0] > now ? 'f' : 'p');
+      if (!cur || cur.key !== key) {
+        const seg = {key, dose: d, future: p[0] > now, pts: []};
+        if (cur && cur.pts.length) seg.pts.push(cur.pts[cur.pts.length - 1]);   // share boundary point
+        segs.push(seg); cur = seg;
+      }
+      cur.pts.push(p);
+    }
+    for (const sg of segs) {
+      if (sg.pts.length < 2 || !sg.dose) continue;   // skip the flat pre-first-dose stretch
+      const color = cmap.get(doseKey(sg.dose));
+      usedMg.add(doseKey(sg.dose));
+      if (!sg.future) {
+        const a = path(sg.pts) + ` L ${xs(sg.pts[sg.pts.length-1][0]).toFixed(1)} ${ys(0)} L ${xs(sg.pts[0][0]).toFixed(1)} ${ys(0)} Z`;
+        svg.append(svgEl('path', {d: a, fill: color, opacity: 0.07}));
+        svg.append(svgEl('path', {d: path(sg.pts), fill: 'none', stroke: color, 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round'}));
+      } else {
+        svg.append(svgEl('path', {d: path(sg.pts), fill: 'none', stroke: color, 'stroke-width': 2, 'stroke-dasharray': '5 5', 'stroke-linecap': 'round', opacity: 0.8}));
+      }
     }
   }
 
-  // dose markers
+  // dose markers sit on their own drug's curve
   for (const d of ds) {
     const ts = doseTs(d); if (ts < t0 || ts > t1) continue;
-    svg.append(svgEl('circle', {cx: xs(ts), cy: ys(medLevelAt(ts + 1)), r: 4.5, fill: cmap.get(doseKey(d)), stroke: 'var(--surface-1)', 'stroke-width': 2}));
+    svg.append(svgEl('circle', {cx: xs(ts), cy: ys(medLevelFor(drugOf(d), ts + 1)), r: 4.5, fill: cmap.get(doseKey(d)), stroke: 'var(--surface-1)', 'stroke-width': 2}));
   }
 
   // MOTS-C peptide doses: dotted stems from the baseline, height = mg (single color; events, not a decay curve)
@@ -737,15 +755,27 @@ function renderMedChart() {
 
   // "now" marker + current value label
   svg.append(svgEl('line', {x1: xs(now), x2: xs(now), y1: PAD.t, y2: CHART_H - PAD.b, stroke: 'var(--axis)', 'stroke-width': 1}));
-  const nowVal = medLevelAt(now);
-  const nl = svgEl('text', {x: xs(now) - 7, 'text-anchor': 'end', y: Math.max(ys(nowVal) - 10, PAD.t + 10), fill: 'var(--text-secondary)', 'font-size': 11.5, 'font-weight': 600});
-  nl.textContent = 'now · ' + roundN(nowVal, 1) + ' mg';
-  svg.append(nl);
+  const nowLabels = curves
+    .map(c => ({drug: c.drug, v: medLevelFor(c.drug, now)}))
+    .filter(l => l.v > 0.05)
+    .sort((a,b) => b.v - a.v)
+    .map(l => ({...l, y: Math.max(ys(l.v) - 10, PAD.t + 10)}));
+  for (let i = 1; i < nowLabels.length; i++)
+    if (Math.abs(nowLabels[i].y - nowLabels[i-1].y) < 14) nowLabels[i].y = nowLabels[i-1].y + 14;
+  nowLabels.forEach((l, i) => {
+    const nl = svgEl('text', {x: xs(now) - 7, 'text-anchor': 'end', y: l.y, fill: 'var(--text-secondary)', 'font-size': 11.5, 'font-weight': 600});
+    nl.textContent = (i === 0 ? 'now · ' : '') + DRUG_SHORT[l.drug] + ' ' + roundN(l.v, 1) + ' mg';
+    svg.append(nl);
+  });
 
-  // hover crosshair
+  // hover crosshair + one dot per drug curve
   const cross = svgEl('line', {y1: PAD.t, y2: CHART_H - PAD.b, stroke: 'var(--axis)', 'stroke-width': 1, visibility: 'hidden'});
-  const dot = svgEl('circle', {r: 5, fill: fallback, stroke: 'var(--surface-1)', 'stroke-width': 2, visibility: 'hidden'});
-  svg.append(cross, dot);
+  svg.append(cross);
+  const dots = {};
+  for (const c of curves) {
+    const dt = svgEl('circle', {r: 5, fill: fallback, stroke: 'var(--surface-1)', 'stroke-width': 2, visibility: 'hidden'});
+    dots[c.drug] = dt; svg.append(dt);
+  }
   box.append(svg);
 
   // legend: dose colors shared with the weight chart, plus the projection key
@@ -756,7 +786,7 @@ function renderMedChart() {
   }
   legend.append(legendKey(fallback, 'projection', true));
 
-  medHover = { t0, t1, W, xs, ys, cross, dot, svg, cmap, activeAt, peps: pepInRange };
+  medHover = { t0, t1, W, xs, ys, cross, dots, svg, cmap, activeAtFor, drugs: drugsPresent, peps: pepInRange };
 }
 function medPointerMove(ev) {
   if (!medHover) return;
@@ -765,21 +795,31 @@ function medPointerMove(ev) {
   const px = (ev.clientX - r.left) * (medHover.W / r.width);
   if (px < PAD.l || px > medHover.W - PAD.r) { medPointerLeave(); return; }
   const t = medHover.t0 + (px - PAD.l) / (medHover.W - PAD.l - PAD.r) * (medHover.t1 - medHover.t0);
-  const v = medLevelAt(t);
-  const active = medHover.activeAt(t);
-  const color = active ? medHover.cmap.get(doseKey(active)) : getComputedStyle(document.documentElement).getPropertyValue('--text-muted').trim();
+  const muted = getComputedStyle(document.documentElement).getPropertyValue('--text-muted').trim();
   medHover.cross.setAttribute('x1', medHover.xs(t)); medHover.cross.setAttribute('x2', medHover.xs(t));
   medHover.cross.setAttribute('visibility', 'visible');
-  medHover.dot.setAttribute('cx', medHover.xs(t)); medHover.dot.setAttribute('cy', medHover.ys(v));
-  medHover.dot.setAttribute('fill', color);
-  medHover.dot.setAttribute('visibility', 'visible');
   tip.innerHTML = '';
   const dEl = el('div','tt-date'); dEl.textContent = fmtDY(t) + (t > Date.now() ? ' · projected' : '');
-  const row = el('div','tt-row');
-  const k = el('span','tt-key'); k.style.borderTopColor = color;
-  const val = el('span','tt-val'); val.textContent = roundN(v, 2) + ' mg';
-  const lbl = el('span','tt-lbl'); lbl.textContent = active ? 'in system · last shot ' + doseLabel(doseKey(active)) : 'in system';
-  row.append(k, val, lbl); tip.append(dEl, row);
+  tip.append(dEl);
+  for (const drug of medHover.drugs) {
+    const v = medLevelFor(drug, t);
+    const active = medHover.activeAtFor(drug, t);
+    const color = active ? medHover.cmap.get(doseKey(active)) : muted;
+    const dotEl = medHover.dots[drug];
+    if (dotEl) {
+      if (v > 0.03) {
+        dotEl.setAttribute('cx', medHover.xs(t)); dotEl.setAttribute('cy', medHover.ys(v));
+        dotEl.setAttribute('fill', color); dotEl.setAttribute('visibility', 'visible');
+      } else dotEl.setAttribute('visibility', 'hidden');
+    }
+    if (!active && v <= 0.03) continue;
+    const row = el('div','tt-row');
+    const k = el('span','tt-key'); k.style.borderTopColor = color;
+    const val = el('span','tt-val'); val.textContent = roundN(v, 2) + ' mg';
+    const lbl = el('span','tt-lbl');
+    lbl.textContent = DRUG_SHORT[drug] + (active ? ' · last shot ' + active.mg + ' mg' : '');
+    row.append(k, val, lbl); tip.append(row);
+  }
   const nearPep = (medHover.peps || []).filter(p => Math.abs(doseTs(p) - t) < 0.5 * DAY);
   for (const p of nearPep) {
     const r2 = el('div','tt-row');
@@ -794,7 +834,10 @@ function medPointerMove(ev) {
   tip.style.top = Math.max(0, ev.clientY - r.top - tip.offsetHeight - 12) + 'px';
 }
 function medPointerLeave() {
-  if (medHover) { medHover.cross.setAttribute('visibility','hidden'); medHover.dot.setAttribute('visibility','hidden'); }
+  if (medHover) {
+    medHover.cross.setAttribute('visibility','hidden');
+    for (const k in (medHover.dots || {})) medHover.dots[k].setAttribute('visibility','hidden');
+  }
   $('#medTip').style.display = 'none';
 }
 
@@ -999,7 +1042,7 @@ function buildCSVText() {
     lines.push([
       date,
       trimNum(dayAvgLevel(date)),
-      qq(d ? drugOf(d) + ' ' + trimNum(d.mg) + 'mg' : ''),
+      qq(d ? (DRUG_LABEL[drugOf(d)] || drugOf(d)) + ' ' + trimNum(d.mg) + 'mg' : ''),
       qq(d ? d.time || '' : ''),
       qq(d ? d.site || 'Unknown' : ''),
       qq(d ? Number(d.pain || 0).toFixed(1) : ''),
@@ -1103,7 +1146,7 @@ function importShotsy(rows, header) {
     const mgMatch = shot.match(/(\d+(?:[.,]\d+)?)\s*mg/i);
     if (mgMatch) {
       const mg = parseFloat(mgMatch[1].replace(',', '.'));
-      const drug = /reta/i.test(shot) ? 'Retatrutide' : 'Mounjaro';
+      const drug = /reta/i.test(shot) ? 'Retatrutide' : 'Mounjaro';   // 'Tirzepatide' and 'Mounjaro' both map here
       if (!doseKeys.has(date + '|' + drug + '|' + mg)) {
         doseKeys.add(date + '|' + drug + '|' + mg);
         const site = get(r, ci.site);
