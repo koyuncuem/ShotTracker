@@ -28,6 +28,8 @@
     --accent-ink:     #ffffff;
     --med-line:       #4a3aa7;
     --pep:            #0e7490;
+    --cagri:          #be185d;
+    --fat:            #64748b;
     --good:           #006300;
     --bad:            #d03b3b;
     --ghost:          rgba(11,11,11,0.045);
@@ -47,6 +49,8 @@
     --accent-ink:     #0b0b0b;
     --med-line:       #9085e9;
     --pep:            #2fb4cf;
+    --cagri:          #ec6aa8;
+    --fat:            #94a3b8;
     --good:           #0ca30c;
     --bad:            #e66767;
     --ghost:          rgba(255,255,255,0.06);
@@ -125,6 +129,9 @@
   .tile .t-delta { font-size: 12.5px; margin-top: 3px; color: var(--text-muted); }
   .tile .t-delta .d-good { color: var(--good); font-weight: 600; }
   .tile .t-delta .d-bad  { color: var(--bad);  font-weight: 600; }
+  .tile .t-rows { display: flex; flex-direction: column; gap: 1px; }
+  .tile .t-rows .t-row { font-size: 20px; font-weight: 650; letter-spacing: -0.01em; }
+  .tile .t-rows .t-row .unit { font-size: 12.5px; font-weight: 550; color: var(--text-muted); margin-left: 2px; }
 
   /* ---------- cards / charts ---------- */
   .card {
@@ -357,14 +364,11 @@
         <div class="form-grid">
           <div>
             <label for="pepDrug">Peptide</label>
-            <select id="pepDrug"><option>MOTS-C</option></select>
+            <select id="pepDrug"><option>MOTS-C</option><option>Cagrilintide</option></select>
           </div>
           <div>
             <label for="pepMg">Dose (mg)</label>
-            <select id="pepMg">
-              <option>2</option><option>2.5</option><option>3</option><option>4</option>
-              <option>5</option><option>6</option><option>8</option><option>10</option>
-            </select>
+            <select id="pepMg"></select>
           </div>
           <div>
             <label for="pepDate">Date</label>
@@ -513,7 +517,12 @@ const fmtD = ts => new Date(ts).toLocaleDateString('en-GB', {day:'numeric', mont
 const fmtDY = ts => new Date(ts).toLocaleDateString('en-GB', {day:'numeric', month:'short', year:'numeric'});
 const todayISO = () => { const d = new Date(); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); };
 const doseTs = d => new Date(d.date + 'T' + (d.time || '09:00')).getTime();
-const PEP_DOSES = [2, 2.5, 3, 4, 5, 6, 8, 10];   // MOTS-C options (mg)
+const PEPTIDES = {
+  'MOTS-C':       { doses: [2, 2.5, 3, 4, 5, 6, 8, 10], cssVar: '--pep' },
+  'Cagrilintide': { doses: [0.3, 0.6, 1.2, 2.4, 4.5],   cssVar: '--cagri' },
+};
+const pepColor = drug => getComputedStyle(document.documentElement).getPropertyValue((PEPTIDES[drug] || PEPTIDES['MOTS-C']).cssVar).trim();
+const pepCssVar = drug => 'var(' + (PEPTIDES[drug] || PEPTIDES['MOTS-C']).cssVar + ')';
 const wtTs   = w => new Date(w.date + 'T12:00').getTime();
 const kg2lb = kg => kg * 2.2046226218;
 const dispW = kg => state.unit === 'kg' ? kg : kg2lb(kg);
@@ -580,15 +589,21 @@ function renderTiles() {
   // est. medication now
   tile('Est. medication now', v => {
     if (!ds.length) { v.textContent = '—'; return; }
-    const levels = [...new Set(ds.map(drugOf))]
-      .map(drug => ({drug, v: medLevelFor(drug, now)}))
-      .filter(l => l.v > 0.05)
-      .sort((a,b) => b.v - a.v);
-    if (!levels.length) { v.textContent = '0'; const u = el('span','unit'); u.textContent = ' mg'; v.append(u); return; }
-    v.textContent = roundN(levels[0].v, 1);
-    const u = el('span','unit');
-    u.textContent = ' mg ' + DRUG_SHORT[levels[0].drug] + levels.slice(1).map(l => '  ·  ' + roundN(l.v, 1) + ' mg ' + DRUG_SHORT[l.drug]).join('');
-    v.append(u);
+    const order = ['Mounjaro', 'Retatrutide'];
+    const present = [...new Set(ds.map(drugOf))].sort((a,b) => order.indexOf(a) - order.indexOf(b));
+    if (present.length === 1) {
+      v.textContent = roundN(medLevelFor(present[0], now), 1);
+      const u = el('span','unit'); u.textContent = ' mg ' + DRUG_SHORT[present[0]]; v.append(u);
+      return;
+    }
+    const rows = el('div','t-rows');
+    for (const drug of present) {
+      const r = el('div','t-row');
+      r.textContent = roundN(medLevelFor(drug, now), 1);
+      const u = el('span','unit'); u.textContent = ' mg ' + DRUG_SHORT[drug];
+      r.append(u); rows.append(r);
+    }
+    v.append(rows);
   }, d => {
     if (!ds.length) { d.textContent = 'log a dose to see this'; return; }
     const hasReta = ds.some(x => drugOf(x) === 'Retatrutide'), hasTz = ds.some(x => drugOf(x) !== 'Retatrutide');
@@ -608,20 +623,42 @@ function renderTiles() {
     d.textContent = (DRUG_LABEL[drugOf(last)] || drugOf(last)) + ' · ' + fmtDY(doseTs(last));
   });
 
-  // days since last shot (no fixed schedule — gaps vary with dose)
+  // days since last shot, per drug (no fixed schedule — gaps vary with dose)
   tile('Since last shot', v => {
     if (!ds.length) { v.textContent = '—'; return; }
-    const days = Math.max(0, Math.floor((now - doseTs(ds[ds.length-1])) / DAY));
-    v.textContent = days;
-    const u = el('span','unit'); u.textContent = days === 1 ? ' day' : ' days'; v.append(u);
+    const order = ['Mounjaro', 'Retatrutide'];
+    const present = [...new Set(ds.map(drugOf))].sort((a,b) => order.indexOf(a) - order.indexOf(b));
+    const daysFor = drug => {
+      const mine = ds.filter(d => drugOf(d) === drug);
+      return Math.max(0, Math.floor((now - doseTs(mine[mine.length-1])) / DAY));
+    };
+    if (present.length === 1) {
+      const days = daysFor(present[0]);
+      v.textContent = days;
+      const u = el('span','unit'); u.textContent = (days === 1 ? ' day' : ' days') + ' · ' + DRUG_SHORT[present[0]]; v.append(u);
+      return;
+    }
+    const rows = el('div','t-rows');
+    for (const drug of present) {
+      const r = el('div','t-row');
+      r.textContent = daysFor(drug);
+      const u = el('span','unit'); u.textContent = ' days · ' + DRUG_SHORT[drug];
+      r.append(u); rows.append(r);
+    }
+    v.append(rows);
   }, d => {
     if (!ds.length) { d.textContent = 'log a dose to see this'; return; }
-    const gaps = [];
-    for (let i = Math.max(1, ds.length - 6); i < ds.length; i++)
-      gaps.push((doseTs(ds[i]) - doseTs(ds[i-1])) / DAY);
-    if (!gaps.length) { d.textContent = 'first dose'; return; }
-    const med = gaps.sort((a,b)=>a-b)[Math.floor(gaps.length / 2)];
-    d.textContent = 'your recent gap ~' + roundN(med, 0) + ' days';
+    const order = ['Mounjaro', 'Retatrutide'];
+    const present = [...new Set(ds.map(drugOf))].sort((a,b) => order.indexOf(a) - order.indexOf(b));
+    const parts = [];
+    for (const drug of present) {
+      const mine = ds.filter(d => drugOf(d) === drug);
+      const gaps = [];
+      for (let i = Math.max(1, mine.length - 6); i < mine.length; i++)
+        gaps.push((doseTs(mine[i]) - doseTs(mine[i-1])) / DAY);
+      if (gaps.length) parts.push(DRUG_SHORT[drug] + ' ~' + roundN(gaps.sort((a,b)=>a-b)[Math.floor(gaps.length/2)], 0) + 'd');
+    }
+    d.textContent = parts.length ? 'recent gap: ' + parts.join(' · ') : 'first dose';
   });
 }
 
@@ -746,11 +783,11 @@ function renderMedChart() {
     svg.append(svgEl('circle', {cx: xs(ts), cy: ys(medLevelFor(drugOf(d), ts + 1)), r: 4.5, fill: cmap.get(doseKey(d)), stroke: 'var(--surface-1)', 'stroke-width': 2}));
   }
 
-  // MOTS-C peptide doses: dotted stems from the baseline, height = mg (single color; events, not a decay curve)
+  // peptide doses: dotted stems from the baseline, height = mg (one color per peptide; events, not a decay curve)
   for (const p of pepInRange) {
-    const x = xs(doseTs(p)), yTop = ys(p.mg);
-    svg.append(svgEl('line', {x1: x, x2: x, y1: ys(0), y2: yTop, stroke: 'var(--pep)', 'stroke-width': 2, 'stroke-dasharray': '2 4', 'stroke-linecap': 'round'}));
-    svg.append(svgEl('rect', {x: x - 4, y: yTop - 4, width: 8, height: 8, transform: `rotate(45 ${x} ${yTop})`, fill: 'var(--pep)', stroke: 'var(--surface-1)', 'stroke-width': 2}));
+    const x = xs(doseTs(p)), yTop = ys(p.mg), col = pepCssVar(p.drug);
+    svg.append(svgEl('line', {x1: x, x2: x, y1: ys(0), y2: yTop, stroke: col, 'stroke-width': 2, 'stroke-dasharray': '2 4', 'stroke-linecap': 'round'}));
+    svg.append(svgEl('rect', {x: x - 4, y: yTop - 4, width: 8, height: 8, transform: `rotate(45 ${x} ${yTop})`, fill: col, stroke: 'var(--surface-1)', 'stroke-width': 2}));
   }
 
   // "now" marker + current value label
@@ -780,10 +817,8 @@ function renderMedChart() {
 
   // legend: dose colors shared with the weight chart, plus the projection key
   [...usedMg].sort(doseKeyCmp).forEach(k => legend.append(legendKey(cmap.get(k), doseLabel(k), false)));
-  if (pepInRange.length) {
-    const pepColor = getComputedStyle(document.documentElement).getPropertyValue('--pep').trim();
-    legend.append(legendKey(pepColor, 'MOTS-C (dose events)', true));
-  }
+  [...new Set(pepInRange.map(p => p.drug || 'MOTS-C'))].sort().forEach(drug =>
+    legend.append(legendKey(pepColor(drug), drug + ' (dose events)', true)));
   legend.append(legendKey(fallback, 'projection', true));
 
   medHover = { t0, t1, W, xs, ys, cross, dots, svg, cmap, activeAtFor, drugs: drugsPresent, peps: pepInRange };
@@ -823,9 +858,9 @@ function medPointerMove(ev) {
   const nearPep = (medHover.peps || []).filter(p => Math.abs(doseTs(p) - t) < 0.5 * DAY);
   for (const p of nearPep) {
     const r2 = el('div','tt-row');
-    const k2 = el('span','tt-key'); k2.style.borderTopColor = getComputedStyle(document.documentElement).getPropertyValue('--pep');
+    const k2 = el('span','tt-key'); k2.style.borderTopColor = pepColor(p.drug);
     const v2 = el('span','tt-val'); v2.textContent = p.mg + ' mg';
-    const l2 = el('span','tt-lbl'); l2.textContent = 'MOTS-C' + (p.time ? ' · ' + p.time : '');
+    const l2 = el('span','tt-lbl'); l2.textContent = (p.drug || 'MOTS-C') + (p.time ? ' · ' + p.time : '');
     r2.append(k2, v2, l2); tip.append(r2);
   }
   tip.style.display = 'block';
@@ -906,13 +941,48 @@ function renderWtChart() {
   svg.append(cross, dot);
   box.append(svg);
 
+  // body-fat % panel: same timeline, its own % scale (kg and % never share one axis)
+  const fws = ws.filter(w => w.fat != null);
+  let fatCross = null;
+  if (fws.length) {
+    const FH = 110, FT = 20, FB = 8;
+    let fMin = Math.min(...fws.map(w => w.fat)), fMax = Math.max(...fws.map(w => w.fat));
+    const fPad = Math.max((fMax - fMin) * 0.25, 0.4);
+    fMin -= fPad; fMax += fPad;
+    const fys = v => FT + (1 - (v - fMin) / (fMax - fMin)) * (FH - FT - FB);
+    const fsvg = svgEl('svg', {viewBox: `0 0 ${W} ${FH}`, width: W, height: FH, role: 'img', 'aria-label': 'Body fat percent over time'});
+    const tt = svgEl('text', {x: PAD.l, y: 12, fill: 'var(--text-secondary)', 'font-size': 11, 'font-weight': 600});
+    tt.textContent = 'Body fat %';
+    fsvg.append(tt);
+    for (const yt of niceTicks(fMin, fMax, 2)) {
+      const y = fys(yt);
+      if (y < FT || y > FH - FB) continue;
+      fsvg.append(svgEl('line', {x1: PAD.l, x2: W - PAD.r, y1: y, y2: y, stroke: 'var(--grid)', 'stroke-width': 1}));
+      const lb = svgEl('text', {x: PAD.l - 8, y: y + 3.5, 'text-anchor': 'end', fill: 'var(--text-muted)', 'font-size': 11, style: 'font-variant-numeric: tabular-nums'});
+      lb.textContent = roundN(yt, 1);
+      fsvg.append(lb);
+    }
+    const fpath = fws.map((w,i) => (i ? 'L' : 'M') + xs(wtTs(w)).toFixed(1) + ' ' + fys(w.fat).toFixed(1)).join(' ');
+    if (fws.length > 1)
+      fsvg.append(svgEl('path', {d: fpath, fill: 'none', stroke: 'var(--fat)', 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round'}));
+    fws.forEach(w => fsvg.append(svgEl('circle', {cx: xs(wtTs(w)), cy: fys(w.fat), r: 3.5, fill: 'var(--fat)', stroke: 'var(--surface-1)', 'stroke-width': 2})));
+    const lastF = fws[fws.length-1];
+    const fx = xs(wtTs(lastF)), fFits = fx + 52 < W - PAD.r;
+    const fl = svgEl('text', {x: fFits ? fx + 8 : fx, 'text-anchor': fFits ? 'start' : 'middle', y: Math.max(fys(lastF.fat) - 8, FT + 9), fill: 'var(--text-secondary)', 'font-size': 11, 'font-weight': 600});
+    fl.textContent = lastF.fat + '%';
+    fsvg.append(fl);
+    fatCross = svgEl('line', {y1: FT, y2: FH - FB, stroke: 'var(--axis)', 'stroke-width': 1, visibility: 'hidden'});
+    fsvg.append(fatCross);
+    box.append(fsvg);
+  }
+
   // legend: dose levels present in view (plus 'no dose yet' if applicable)
   const seen = new Set();
   ws.forEach(w => { const d = activeDoseAt(wtTs(w)); seen.add(d ? doseKey(d) : null); });
   [...seen].filter(m => m !== null).sort(doseKeyCmp).forEach(k => legend.append(legendKey(cmap.get(k), doseLabel(k), false)));
   if (seen.has(null)) legend.append(legendKey(fallback, 'before first dose', false));
 
-  wtHover = { ws, t0, t1, W, xs, ys, cross, dot, cmap, fallback };
+  wtHover = { ws, t0, t1, W, xs, ys, cross, dot, cmap, fallback, fatCross };
 }
 function wtPointerMove(ev) {
   if (!wtHover) return;
@@ -928,6 +998,10 @@ function wtPointerMove(ev) {
   const bx = wtHover.xs(wtTs(best)), by = wtHover.ys(dispW(best.kg));
   wtHover.cross.setAttribute('x1', bx); wtHover.cross.setAttribute('x2', bx);
   wtHover.cross.setAttribute('visibility', 'visible');
+  if (wtHover.fatCross) {
+    wtHover.fatCross.setAttribute('x1', bx); wtHover.fatCross.setAttribute('x2', bx);
+    wtHover.fatCross.setAttribute('visibility', 'visible');
+  }
   wtHover.dot.setAttribute('cx', bx); wtHover.dot.setAttribute('cy', by);
   wtHover.dot.setAttribute('visibility', 'visible');
 
@@ -962,7 +1036,11 @@ function wtPointerMove(ev) {
   tip.style.top = Math.max(0, ev.clientY - r.top - tip.offsetHeight - 12) + 'px';
 }
 function wtPointerLeave() {
-  if (wtHover) { wtHover.cross.setAttribute('visibility','hidden'); wtHover.dot.setAttribute('visibility','hidden'); }
+  if (wtHover) {
+    wtHover.cross.setAttribute('visibility','hidden');
+    wtHover.dot.setAttribute('visibility','hidden');
+    if (wtHover.fatCross) wtHover.fatCross.setAttribute('visibility','hidden');
+  }
   $('#wtTip').style.display = 'none';
 }
 
@@ -991,8 +1069,8 @@ function renderTable() {
     const tdDate = el('td','num'); tdDate.textContent = fmtDY(r.ts) + (r.kind !== 'weight' && r.e.time ? ' ' + r.e.time : '');
     const tdKind = el('td');
     const dotEl = el('span','type-dot');
-    dotEl.style.background = r.kind === 'dose' ? (cmap.get(doseKey(r.e)) || 'var(--accent)') : r.kind === 'pep' ? 'var(--pep)' : 'var(--text-muted)';
-    tdKind.append(dotEl, document.createTextNode(r.kind === 'dose' ? 'Dose' : r.kind === 'pep' ? 'MOTS-C' : 'Weight'));
+    dotEl.style.background = r.kind === 'dose' ? (cmap.get(doseKey(r.e)) || 'var(--accent)') : r.kind === 'pep' ? pepCssVar(r.e.drug) : 'var(--text-muted)';
+    tdKind.append(dotEl, document.createTextNode(r.kind === 'dose' ? 'Dose' : r.kind === 'pep' ? (r.e.drug || 'MOTS-C') : 'Weight'));
     const tdVal = el('td','num');
     const strong = el('span','strong');
     strong.textContent = r.kind === 'dose' ? doseLabel(doseKey(r.e)) : r.kind === 'pep' ? r.e.mg + ' mg' : roundN(dispW(r.e.kg)) + ' ' + state.unit;
@@ -1018,7 +1096,7 @@ function renderTable() {
 /* ======================= CSV / Excel ======================= */
 /* Export in the exact Shotsy CSV structure, so files are interchangeable both ways. */
 const SHOTSY_HEADER = 'Date,Avg Tirzepatid Level (mg),Shot,Time,Site,Pain Level,Taken,Shot Notes,Ağırlık (kg),Yiyecek Gürültüsü,Mide Yanması,Bulantı,Baskılanmış İştah,Day Notes';
-const CSV_HEADER = SHOTSY_HEADER + ',Peptide';   // extra column; files without it still import fine
+const CSV_HEADER = SHOTSY_HEADER + ',Peptide,Body Fat %,Muscle %';   // extra columns; files without them still import fine
 const trimNum = v => v == null || v === '' ? '' : String(Number(Number(v).toFixed(2)));
 function dayAvgLevel(dateISO) {
   // average of hourly estimates across the day (mirrors Shotsy's daily "avg level")
@@ -1033,7 +1111,7 @@ function buildCSVText() {
   const doseByDate = {}, wtByDate = {}, pepByDate = {};
   state.doses.forEach(d => { if (!doseByDate[d.date]) doseByDate[d.date] = d; });
   state.weights.forEach(w => { wtByDate[w.date] = w; });
-  state.peptides.forEach(p => { if (!pepByDate[p.date]) pepByDate[p.date] = p; });
+  state.peptides.forEach(p => { (pepByDate[p.date] = pepByDate[p.date] || []).push(p); });
   const lines = [CSV_HEADER];
   const end = new Date(todayISO() + 'T12:00');
   for (let dt = new Date(allDates[0] + 'T12:00'); dt <= end; dt.setDate(dt.getDate() + 1)) {
@@ -1051,7 +1129,9 @@ function buildCSVText() {
       w ? trimNum(w.kg) : '',
       day.fn ?? '', day.hb ?? '', day.na ?? '', day.sa ?? '',
       qq(day.notes || ''),
-      qq(p ? (p.drug || 'MOTS-C') + ' ' + trimNum(p.mg) + 'mg' + (p.time ? ' ' + p.time : '') : ''),
+      qq(p ? p.map(x => (x.drug || 'MOTS-C') + ' ' + trimNum(x.mg) + 'mg' + (x.time ? ' ' + x.time : '')).join(' + ') : ''),
+      w && w.fat != null ? trimNum(w.fat) : '',
+      w && w.muscle != null ? trimNum(w.muscle) : '',
     ].join(','));
   }
   return lines.join('\n') + '\n';
@@ -1132,10 +1212,12 @@ function importShotsy(rows, header) {
     sa:    f(h => h.includes('bask') || h.includes('iştah') || h.includes('istah') || h.includes('appetite')),
     dnote: f(h => h === 'day notes'),
     pep:   f(h => h === 'peptide'),
+    bfat:  f(h => h.startsWith('body fat')),
+    musc:  f(h => h.startsWith('muscle')),
   };
   let added = 0;
   const doseKeys = new Set(state.doses.map(d => d.date + '|' + drugOf(d) + '|' + d.mg));
-  const pepKeys = new Set(state.peptides.map(p => p.date + '|' + p.mg));
+  const pepKeys = new Set(state.peptides.map(p => p.date + '|' + (p.drug || 'MOTS-C') + '|' + p.mg));
   const wtKeys = new Set(state.weights.map(w => w.date));
   const get = (r, idx) => idx === -1 || r[idx] == null ? '' : String(r[idx]).trim();
   for (let i = 1; i < rows.length; i++) {
@@ -1158,18 +1240,20 @@ function importShotsy(rows, header) {
     const wtV = num(get(r, ci.wt));
     if (wtV != null && !wtKeys.has(date)) {
       wtKeys.add(date);
-      state.weights.push({id: newId(), date, kg: roundN(wtV, 2), fat: null, muscle: null});
+      state.weights.push({id: newId(), date, kg: roundN(wtV, 2), fat: num(get(r, ci.bfat)), muscle: num(get(r, ci.musc))});
       added++;
     }
     const pepRaw = get(r, ci.pep);
     if (pepRaw) {
-      const pm = pepRaw.match(/(\d+(?:[.,]\d+)?)\s*mg/i);
-      const ptm = pepRaw.match(/(\d{1,2}:\d{2})/);
-      if (pm) {
+      for (const part of pepRaw.split(/\s*\+\s*/)) {
+        const pm = part.match(/(\d+(?:[.,]\d+)?)\s*mg/i);
+        if (!pm) continue;
+        const ptm = part.match(/(\d{1,2}:\d{2})/);
+        const pdrug = /cagri/i.test(part) ? 'Cagrilintide' : 'MOTS-C';
         const pmg = parseFloat(pm[1].replace(',', '.'));
-        if (!pepKeys.has(date + '|' + pmg)) {
-          pepKeys.add(date + '|' + pmg);
-          state.peptides.push({id: newId(), date, time: ptm ? ptm[1] : '', mg: pmg, drug: 'MOTS-C', site: '', notes: ''});
+        if (!pepKeys.has(date + '|' + pdrug + '|' + pmg)) {
+          pepKeys.add(date + '|' + pdrug + '|' + pmg);
+          state.peptides.push({id: newId(), date, time: ptm ? ptm[1] : '', mg: pmg, drug: pdrug, site: '', notes: ''});
           added++;
         }
       }
@@ -1494,7 +1578,7 @@ $('#pepForm').addEventListener('submit', e => {
   state.peptides.push({id: newId(), date, time: $('#pepTime').value || nowHM(),
     mg: parseFloat($('#pepMg').value), drug: $('#pepDrug').value, site: $('#pepSite').value, notes: $('#pepNotes').value.trim()});
   $('#pepNotes').value = ''; $('#pepDate').value = todayISO(); $('#pepTime').value = nowHM();
-  renderAll(); showMsg('MOTS-C dose logged');
+  renderAll(); showMsg($('#pepDrug').value + ' dose logged');
 });
 
 function fillDoseOptions() {
@@ -1507,6 +1591,16 @@ function fillDoseOptions() {
 }
 $('#doseDrug').addEventListener('change', fillDoseOptions);
 fillDoseOptions();
+function fillPepOptions() {
+  const sel = $('#pepMg'), cur = sel.value;
+  sel.innerHTML = '';
+  (PEPTIDES[$('#pepDrug').value] || PEPTIDES['MOTS-C']).doses.forEach(mg => {
+    const o = document.createElement('option'); o.textContent = mg; sel.append(o);
+  });
+  if ([...sel.options].some(o => o.value === cur)) sel.value = cur;
+}
+$('#pepDrug').addEventListener('change', fillPepOptions);
+fillPepOptions();
 const nowHM = () => { const d = new Date(); return String(d.getHours()).padStart(2,'0') + ':' + String(d.getMinutes()).padStart(2,'0'); };
 $('#doseDate').value = todayISO();
 $('#wtDate').value = todayISO();
