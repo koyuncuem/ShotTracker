@@ -969,7 +969,7 @@ function renderWtChart() {
     const lastF = fws[fws.length-1];
     const fx = xs(wtTs(lastF)), fFits = fx + 52 < W - PAD.r;
     const fl = svgEl('text', {x: fFits ? fx + 8 : fx, 'text-anchor': fFits ? 'start' : 'middle', y: Math.max(fys(lastF.fat) - 8, FT + 9), fill: 'var(--text-secondary)', 'font-size': 11, 'font-weight': 600});
-    fl.textContent = lastF.fat + '%';
+    fl.textContent = roundN(lastF.fat) + '%';
     fsvg.append(fl);
     fatCross = svgEl('line', {y1: FT, y2: FH - FB, stroke: 'var(--axis)', 'stroke-width': 1, visibility: 'hidden'});
     fsvg.append(fatCross);
@@ -1017,7 +1017,7 @@ function wtPointerMove(ev) {
   if (best.fat != null || best.muscle != null) {
     const row2 = el('div','tt-row');
     const l2 = el('span','tt-lbl');
-    l2.textContent = [best.fat != null ? 'fat ' + best.fat + '%' : null, best.muscle != null ? 'muscle ' + best.muscle + '%' : null].filter(Boolean).join(' · ');
+    l2.textContent = [best.fat != null ? 'fat ' + roundN(best.fat) + '%' : null, best.muscle != null ? 'muscle ' + best.muscle + '%' : null].filter(Boolean).join(' · ');
     row2.append(l2); tip.append(row2);
   }
   const idx = wtHover.ws.indexOf(best);
@@ -1075,7 +1075,7 @@ function renderTable() {
     const strong = el('span','strong');
     strong.textContent = r.kind === 'dose' ? doseLabel(doseKey(r.e)) : r.kind === 'pep' ? r.e.mg + ' mg' : roundN(dispW(r.e.kg)) + ' ' + state.unit;
     tdVal.append(strong);
-    const tdFat = el('td','num'); tdFat.textContent = r.kind === 'weight' && r.e.fat != null ? r.e.fat + '%' : '—';
+    const tdFat = el('td','num'); tdFat.textContent = r.kind === 'weight' && r.e.fat != null ? roundN(r.e.fat) + '%' : '—';
     const tdMus = el('td','num'); tdMus.textContent = r.kind === 'weight' && r.e.muscle != null ? r.e.muscle + '%' : '—';
     const tdNotes = el('td');
     tdNotes.textContent = r.kind !== 'weight' ? [r.e.site, r.e.notes].filter(Boolean).join(' · ') : '';
@@ -1085,7 +1085,7 @@ function renderTable() {
       if (r.kind === 'dose') state.doses = state.doses.filter(x => x.id !== r.e.id);
       else if (r.kind === 'pep') state.peptides = state.peptides.filter(x => x.id !== r.e.id);
       else state.weights = state.weights.filter(x => x.id !== r.e.id);
-      renderAll(); showMsg('Entry deleted');
+      saveChanges(); showMsg('Entry deleted');
     });
     tdDel.append(del);
     tr.append(tdDate, tdKind, tdVal, tdFat, tdMus, tdNotes, tdDel);
@@ -1113,7 +1113,8 @@ function buildCSVText() {
   state.weights.forEach(w => { wtByDate[w.date] = w; });
   state.peptides.forEach(p => { (pepByDate[p.date] = pepByDate[p.date] || []).push(p); });
   const lines = [CSV_HEADER];
-  const end = new Date(todayISO() + 'T12:00');
+  const lastDate = allDates[allDates.length - 1];
+  const end = new Date((lastDate > todayISO() ? lastDate : todayISO()) + 'T12:00');
   for (let dt = new Date(allDates[0] + 'T12:00'); dt <= end; dt.setDate(dt.getDate() + 1)) {
     const date = dt.getFullYear()+'-'+String(dt.getMonth()+1).padStart(2,'0')+'-'+String(dt.getDate()).padStart(2,'0');
     const d = doseByDate[date], w = wtByDate[date], p = pepByDate[date], day = state.days[date] || {};
@@ -1130,7 +1131,7 @@ function buildCSVText() {
       day.fn ?? '', day.hb ?? '', day.na ?? '', day.sa ?? '',
       qq(day.notes || ''),
       qq(p ? p.map(x => (x.drug || 'MOTS-C') + ' ' + trimNum(x.mg) + 'mg' + (x.time ? ' ' + x.time : '')).join(' + ') : ''),
-      w && w.fat != null ? trimNum(w.fat) : '',
+      Number.isInteger(w?.fat) ? w.fat.toFixed(1) : (w?.fat ?? ''),
       w && w.muscle != null ? trimNum(w.muscle) : '',
     ].join(','));
   }
@@ -1218,7 +1219,7 @@ function importShotsy(rows, header) {
   let added = 0;
   const doseKeys = new Set(state.doses.map(d => d.date + '|' + drugOf(d) + '|' + d.mg));
   const pepKeys = new Set(state.peptides.map(p => p.date + '|' + (p.drug || 'MOTS-C') + '|' + p.mg));
-  const wtKeys = new Set(state.weights.map(w => w.date));
+  const weightsByDate = new Map(state.weights.map(w => [w.date, w]));
   const get = (r, idx) => idx === -1 || r[idx] == null ? '' : String(r[idx]).trim();
   for (let i = 1; i < rows.length; i++) {
     const r = rows[i];
@@ -1238,9 +1239,18 @@ function importShotsy(rows, header) {
       }
     }
     const wtV = num(get(r, ci.wt));
-    if (wtV != null && !wtKeys.has(date)) {
-      wtKeys.add(date);
-      state.weights.push({id: newId(), date, kg: roundN(wtV, 2), fat: num(get(r, ci.bfat)), muscle: num(get(r, ci.musc))});
+    const fat = num(get(r, ci.bfat)), muscle = num(get(r, ci.musc));
+    const existing = weightsByDate.get(date);
+    if (!existing && wtV != null) {
+      const weight = {id: newId(), date, kg: roundN(wtV, 2), fat, muscle};
+      weightsByDate.set(date, weight);
+      state.weights.push(weight);
+      added++;
+    } else if (existing && ((existing.fat == null && fat != null) ||
+                            (existing.muscle == null && muscle != null))) {
+      // A cached weight can predate the body-composition columns.
+      existing.fat ??= fat;
+      existing.muscle ??= muscle;
       added++;
     }
     const pepRaw = get(r, ci.pep);
@@ -1259,7 +1269,12 @@ function importShotsy(rows, header) {
       }
     }
     const day = {fn: get(r, ci.fn), hb: get(r, ci.hb), na: get(r, ci.na), sa: get(r, ci.sa), notes: get(r, ci.dnote)};
-    if (day.fn || day.hb || day.na || day.sa || day.notes) state.days[date] = day;
+    if (day.fn || day.hb || day.na || day.sa || day.notes) {
+      if (JSON.stringify(state.days[date]) !== JSON.stringify(day)) {
+        state.days[date] = day;
+        added++;
+      }
+    }
   }
   return added;
 }
@@ -1325,7 +1340,7 @@ function handleFile(file) {
     const rd = new FileReader();
     rd.onload = () => {
       const n = importRows(parseCSVText(rd.result));
-      renderAll(); if (n) showMsg('Imported ' + n + ' entries');
+      if (n) { saveChanges(); showMsg('Imported ' + n + ' entries'); }
     };
     rd.readAsText(file);
   } else if (name.endsWith('.xlsx') || name.endsWith('.xls')) {
@@ -1337,7 +1352,7 @@ function handleFile(file) {
           const sheet = wb.Sheets[wb.SheetNames[0]];
           const rows = XLSX.utils.sheet_to_json(sheet, {header: 1, raw: true});
           const n = importRows(rows);
-          renderAll(); if (n) showMsg('Imported ' + n + ' entries from Excel');
+          if (n) { saveChanges(); showMsg('Imported ' + n + ' entries from Excel'); }
         } catch (e) { showMsg('Could not read that Excel file'); }
       };
       rd.readAsArrayBuffer(file);
@@ -1374,6 +1389,11 @@ function persist() {
       doses: state.doses, weights: state.weights, peptides: state.peptides, days: state.days, unit: state.unit,
     }));
   } catch (e) { /* private window / storage blocked — in-memory only */ }
+}
+
+// Rendering, restoring a browser cache and reading the CSV must never trigger a write.
+function saveChanges() {
+  renderAll();
   scheduleSync();
 }
 
@@ -1407,7 +1427,22 @@ function setSyncUI(st) {
   b.textContent = {off: 'Sync: off', on: 'Sync', pending: 'Sync…', syncing: 'Syncing…', ok: 'Sync ✓', err: 'Sync ⚠'}[st] || 'Sync';
   b.classList.toggle('danger-text', st === 'err');
 }
-let syncT = null, syncing = false, syncQueued = false, syncRetried = false;
+let syncT = null, syncing = false, syncQueued = false;
+let loadedCSV = null;
+async function readSyncFile(cfg) {
+  const api = 'https://api.github.com/repos/' + cfg.owner + '/' + cfg.repo + '/contents/data.csv';
+  const headers = { Authorization: 'Bearer ' + cfg.token, Accept: 'application/vnd.github+json' };
+  const res = await fetch(api + '?ref=' + encodeURIComponent(cfg.branch), {headers, cache: 'no-store'});
+  if (res.status === 404) return {api, headers, text: null};
+  if (!res.ok) throw new Error('read ' + res.status);
+  const file = await res.json();
+  if (file.encoding !== 'base64' || !file.content?.trim()) throw new Error('incomplete CSV');
+  return {api, headers, sha: file.sha, text: utf8FromB64(file.content)};
+}
+function syncConflict() {
+  setSyncUI('err');
+  showMsg('GitHub data changed. Your edit is saved locally. Reload before syncing again.');
+}
 function scheduleSync() {
   if (!ghCfg || !ghCfg.token) return;
   clearTimeout(syncT);
@@ -1417,29 +1452,26 @@ function scheduleSync() {
 async function syncNow() {
   if (!ghCfg || !ghCfg.token) return;
   if (syncing) { syncQueued = true; return; }
+  const cfg = ghCfg;
   syncing = true; setSyncUI('syncing');
   try {
-    const api = 'https://api.github.com/repos/' + ghCfg.owner + '/' + ghCfg.repo + '/contents/data.csv';
-    const H = { Authorization: 'Bearer ' + ghCfg.token, Accept: 'application/vnd.github+json' };
-    const text = buildCSVText() || (SHOTSY_HEADER + '\n');
-    let sha;
-    const g = await fetch(api + '?ref=' + encodeURIComponent(ghCfg.branch), { headers: H, cache: 'no-store' });
-    if (g.ok) {
-      const j = await g.json();
-      sha = j.sha;
-      if (j.content != null && utf8FromB64(j.content) === text) {   // nothing changed — no empty commits
-        setSyncUI('ok'); syncRetried = false; return;
-      }
-    } else if (g.status !== 404) throw new Error('read ' + g.status);
-    const body = { message: 'Update data.csv from ShotTrack app', content: b64utf8(text), branch: ghCfg.branch };
-    if (sha) body.sha = sha;
-    const put = await fetch(api, { method: 'PUT', headers: H, body: JSON.stringify(body) });
-    if (put.status === 409 || put.status === 422) {        // concurrent edit — refetch sha and retry once
-      if (!syncRetried) { syncRetried = true; scheduleSync(); return; }
-      throw new Error('conflict');
+    await initialLoad;
+    if (ghCfg !== cfg) return;
+    const remote = await readSyncFile(cfg);
+    if (ghCfg !== cfg) return;
+    const text = buildCSVText() || (CSV_HEADER + '\n');
+    if (remote.text === text) {
+      loadedCSV = text;
+      setSyncUI('ok'); return;
     }
+    // Don't replace a version this tab never loaded, even after a write conflict.
+    if (remote.text !== null && remote.text !== loadedCSV) return syncConflict();
+    const body = { message: 'Update data.csv from ShotTrack app', content: b64utf8(text), branch: cfg.branch };
+    if (remote.sha) body.sha = remote.sha;
+    const put = await fetch(remote.api, { method: 'PUT', headers: remote.headers, body: JSON.stringify(body) });
+    if (put.status === 409 || put.status === 422) return syncConflict();
     if (!put.ok) throw new Error('write ' + put.status);
-    syncRetried = false;
+    loadedCSV = text;
     setSyncUI('ok'); showMsg('data.csv updated on GitHub');
   } catch (e) {
     setSyncUI('err');
@@ -1485,20 +1517,31 @@ function restore() {
     if (Array.isArray(s.doses)) state.doses = s.doses;
     if (Array.isArray(s.weights)) state.weights = s.weights;
     if (Array.isArray(s.peptides)) state.peptides = s.peptides;
+    // IDs are local. Allocate unique ones again before importing new rows.
+    for (const row of [...state.doses, ...state.peptides, ...state.weights]) row.id = newId();
     if (s.days && typeof s.days === 'object') state.days = s.days;
     if (s.unit === 'kg' || s.unit === 'lb') state.unit = s.unit;
   } catch (e) { /* corrupt or blocked storage — start fresh */ }
 }
-function autoLoadCSV() {
-  if (location.protocol === 'file:') return;   // fetch() can't read local files
-  fetch('data.csv', {cache: 'no-store'})
-    .then(r => (r.ok ? r.text() : null))
-    .then(txt => {
-      if (!txt || !txt.trim()) return;
-      const n = importRows(parseCSVText(txt));
-      if (n) { renderAll(); showMsg('Loaded ' + n + ' entries from data.csv'); }
-    })
-    .catch(() => {});   // no data.csv in this folder — that's fine
+async function autoLoadCSV() {
+  let txt;
+  // Synced browsers read the branch directly to avoid a stale Pages deployment.
+  const cfg = ghCfg;
+  if (cfg?.token) {
+    try { txt = (await readSyncFile(cfg)).text; }
+    catch (e) { /* fall back to the hosted copy; sync still checks the live file */ }
+    if (ghCfg !== cfg) return;
+  }
+  if (txt == null && location.protocol !== 'file:') {
+    try {
+      const res = await fetch('data.csv', {cache: 'no-store'});
+      if (res.ok) txt = await res.text();
+    } catch (e) { /* offline: retain local data */ }
+  }
+  if (!txt?.trim()) return;
+  const n = importRows(parseCSVText(txt));
+  loadedCSV = txt;
+  if (n) { renderAll(); showMsg('Loaded ' + n + ' entries from data.csv'); }
 }
 
 $('#doseForm').addEventListener('submit', e => {
@@ -1508,17 +1551,20 @@ $('#doseForm').addEventListener('submit', e => {
     mg: parseFloat($('#doseMg').value), drug: $('#doseDrug').value, site: $('#doseSite').value,
     pain: num($('#dosePain').value) || 0, notes: $('#doseNotes').value.trim()});
   $('#doseNotes').value = ''; $('#dosePain').value = ''; $('#doseDate').value = todayISO(); $('#doseTime').value = nowHM();
-  renderAll(); showMsg('Dose logged');
+  saveChanges(); showMsg('Dose logged');
 });
 $('#wtForm').addEventListener('submit', e => {
   e.preventDefault();
   const date = $('#wtDate').value, raw = num($('#wtKg').value);
   if (!date || raw == null) return;
   const kg = state.unit === 'kg' ? raw : raw / 2.2046226218;
+  const previous = state.weights.find(w => w.date === date);
   state.weights = state.weights.filter(w => w.date !== date);   // one weight per day
-  state.weights.push({id: newId(), date, kg: roundN(kg,2), fat: num($('#wtFat').value), muscle: num($('#wtMuscle').value)});
+  state.weights.push({id: previous?.id ?? newId(), date, kg: roundN(kg,2),
+    fat: num($('#wtFat').value) ?? previous?.fat ?? null,
+    muscle: num($('#wtMuscle').value) ?? previous?.muscle ?? null});
   $('#wtKg').value = ''; $('#wtFat').value = ''; $('#wtMuscle').value = ''; $('#wtDate').value = todayISO();
-  renderAll(); showMsg('Weight logged');
+  saveChanges(); showMsg('Weight logged');
 });
 document.querySelectorAll('.seg:not(.medseg)').forEach(b => b.addEventListener('click', () => {
   document.querySelectorAll('.seg:not(.medseg)').forEach(x => x.setAttribute('aria-pressed', 'false'));
@@ -1559,7 +1605,7 @@ $('#clearBtn').addEventListener('click', () => {
   clearTimeout(clearT); clearArmed = false;
   $('#clearBtn').textContent = 'Clear all';
   state.doses = []; state.weights = []; state.peptides = []; state.days = {};
-  renderAll(); showMsg('All entries cleared');
+  saveChanges(); showMsg('All entries cleared');
 });
 
 $('#medChartBox').addEventListener('pointermove', medPointerMove);
@@ -1578,7 +1624,7 @@ $('#pepForm').addEventListener('submit', e => {
   state.peptides.push({id: newId(), date, time: $('#pepTime').value || nowHM(),
     mg: parseFloat($('#pepMg').value), drug: $('#pepDrug').value, site: $('#pepSite').value, notes: $('#pepNotes').value.trim()});
   $('#pepNotes').value = ''; $('#pepDate').value = todayISO(); $('#pepTime').value = nowHM();
-  renderAll(); showMsg($('#pepDrug').value + ' dose logged');
+  saveChanges(); showMsg($('#pepDrug').value + ' dose logged');
 });
 
 function fillDoseOptions() {
@@ -1612,7 +1658,7 @@ $('#unitToggle').textContent = state.unit;
 $('#wtUnitLbl').textContent = state.unit;
 setSyncUI(ghCfg && ghCfg.token ? 'on' : 'off');
 renderAll();
-autoLoadCSV();
+const initialLoad = autoLoadCSV();
 </script>
 </body>
 </html>
